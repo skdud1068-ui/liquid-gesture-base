@@ -81,7 +81,7 @@ float fbm(vec2 p) {
 
 // ── 수면 높이 ──────────────────────────────────────────────────
 float waterSurface(vec2 uv, float t) {
-  float slope = dot(uv - 0.5, -uGravity) * uTiltAmt * 1.7;
+  float slope = dot(uv - 0.5, uGravity) * uTiltAmt * 1.7;
   float base  = 0.50 + slope;
   float w = 0.005 + uTiltAmt * 0.013;
   float wave =
