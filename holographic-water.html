@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <title>Heavy Metal Water</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    html, body { width:100%; height:100%; background:#000; overflow:hidden; }
+    canvas { position:fixed; inset:0; width:100%; height:100%; }
+    .perm-btn {
+      position:fixed; bottom:52px; left:50%; transform:translateX(-50%);
+      z-index:20; background:rgba(255,255,255,0.06);
+      border:1px solid rgba(255,255,255,0.12); color:rgba(255,255,255,0.5);
+      padding:14px 32px; border-radius:100px; font-size:13px; cursor:pointer;
+      backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+      letter-spacing:1.5px; text-transform:uppercase;
+      font-family:-apple-system,sans-serif; white-space:nowrap;
+    }
+    .perm-btn.hidden { display:none; }
+    .hint {
+      position:fixed; bottom:28px; left:50%; transform:translateX(-50%);
+      color:rgba(255,255,255,0.12); font-size:10px; letter-spacing:2px;
+      text-transform:uppercase; font-family:-apple-system,sans-serif;
+      pointer-events:none; white-space:nowrap;
+    }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button class="perm-btn hidden" id="perm-btn">기울여서 보기</button>
+<div class="hint" id="hint">← 마우스로 움직여보세요 →</div>
+<script>
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+
+function resize() {
+  canvas.width  = window.innerWidth  * Math.min(devicePixelRatio, 2);
+  canvas.height = window.innerHeight * Math.min(devicePixelRatio, 2);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 200));
+resize();
+
+const VS = `
+attribute vec2 aPos;
+varying vec2 vUv;
+void main() {
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+const FS = `
+precision highp float;
+varying vec2 vUv;
+uniform float uTime;
+uniform vec2  uRes;
+uniform vec2  uGravity;
+uniform float uTiltAmt;
+
+#define TAU 6.28318530
+
+vec2 hash2(vec2 p) {
+  p = vec2(dot(p,vec2(127.1,311.7)), dot(p,vec2(269.5,183.3)));
+  return -1.0 + 2.0*fract(sin(p)*43758.5453);
+}
+float gnoise(vec2 p) {
+  vec2 i=floor(p), f=fract(p);
+  vec2 u=f*f*f*(f*(f*6.0-15.0)+10.0);
+  return mix(
+    mix(dot(hash2(i),f),           dot(hash2(i+vec2(1,0)),f-vec2(1,0)),u.x),
+    mix(dot(hash2(i+vec2(0,1)),f-vec2(0,1)), dot(hash2(i+vec2(1,1)),f-vec2(1,1)),u.x),u.y);
+}
+float fbm(vec2 p) {
+  float v=0.0, a=0.55;
+  mat2 rot=mat2(0.8660,0.5,-0.5,0.8660);
+  for(int i=0;i<5;i++){v+=a*(gnoise(p)*0.5+0.5);p=rot*p*1.9+vec2(3.1,1.7);a*=0.5;}
+  return v;
+}
+
+// ── 수면 높이 ──────────────────────────────────────────────────
+float waterSurface(vec2 uv, float t) {
+  float slope = dot(uv - 0.5, -uGravity) * uTiltAmt * 1.7;
+  float base  = 0.50 + slope;
+  float w = 0.005 + uTiltAmt * 0.013;
+  float wave =
+    sin(uv.x*11.0 - t*1.5 + uv.y*2.0) * w +
+    sin(uv.x*6.0  + t*1.0 - uv.y*3.0) * w*0.45 +
+    sin(uv.x*20.0 - t*2.9 + uv.y*5.0) * w*0.15 +
+    sin(uv.y*9.0  - t*1.3 + uv.x*2.5) * w*0.28;
+  return base + wave;
+}
+
+// ── 홀로 스펙트럼 ──────────────────────────────────────────────
+vec3 spectrum(float h) {
+  return clamp(vec3(
+    abs(h*6.0-3.0)-1.0,
+    2.0-abs(h*6.0-2.0),
+    2.0-abs(h*6.0-4.0)
+  ),0.0,1.0);
+}
+
+// ── 물 내부: 구처럼 블루 글래시 그라디언트 ────────────────────
+vec3 waterBody(vec2 uv, float depth, float t) {
+  vec2 flow = uGravity * t * 0.010 * uTiltAmt;
+  vec2 fuv  = uv + flow;
+
+  float w1 = fbm(fuv * 0.9 + t * 0.006);
+  float w2 = fbm(fuv * 1.6 - t * 0.005 + 2.3);
+
+  float nearSurface = pow(1.0 - depth, 1.6);
+
+  // 딥 블루 베이스
+  vec3 coreBlue = vec3(0.03, 0.05, 0.16);
+  vec3 midBlue  = vec3(0.06, 0.12, 0.32);
+  vec3 col = mix(coreBlue, midBlue, nearSurface * w1 * 0.65);
+
+  // 방향성 색상 (atan 없이)
+  float hueX = fuv.x * 0.5 + t * 0.003 + w1 * 0.06;
+  float hueY = fuv.y * 0.38 + t * 0.003 + w2 * 0.06;
+  vec3 colX  = spectrum(fract(hueX + 0.55));
+  vec3 colY  = spectrum(fract(hueY + 0.62));
+
+  float blend = nearSurface * 0.38 * (0.6 + w2 * 0.3);
+  col = mix(col, mix(colX, colY, 0.5 + (fuv.y-0.5)*0.5), blend);
+
+  // 수면 직하 시안 글로우
+  float surfGlow = pow(nearSurface, 3.5) * 0.14;
+  col += spectrum(fract(w1*0.3 + t*0.01 + 0.55)) * surfGlow;
+
+  // 드문 반짝임
+  float spark = pow(max(gnoise(fuv*42.0+t*0.3)*0.5+0.5,0.0),16.0)*0.6;
+  col += spark * vec3(0.6,0.85,1.0) * nearSurface * 0.35;
+
+  return col;
+}
+
+void main() {
+  vec2  uv = vUv;
+  float t  = uTime;
+
+  float wl      = waterSurface(uv, t);
+  bool  inWater = uv.y <= wl;
+  float depth   = inWater ? clamp((wl-uv.y)/max(wl,0.001),0.0,1.0) : 0.0;
+
+  vec3 col;
+
+  if (inWater) {
+    // ── 물속: 순수 waterBody만, 반사 없음 ─────────────────────
+    col = waterBody(uv, depth, t);
+
+  } else {
+    // ── 공기: 순수 검정, 글로우 없음 ──────────────────────────
+    col = vec3(0.008, 0.006, 0.012);
+  }
+
+  // ── 수면 경계선: 구처럼 선명하고 얇은 단일 라인 ──────────────
+  // step 기반으로 진짜 날카롭게
+  float dist   = abs(uv.y - wl);
+  float edge   = smoothstep(0.0035, 0.0, dist);   // 아주 얇고 선명
+  float eHue   = uv.x * 1.4 + t * 0.025 + 0.50;
+  vec3  eCol   = mix(
+    spectrum(fract(eHue)),
+    spectrum(fract(eHue + 0.10)),
+    smoothstep(-0.5, 0.5, sin(uv.x * 12.0 + t * 0.6))
+  );
+  col = mix(col, eCol * 2.0, edge);
+
+  // 비네트
+  vec2 vig = (uv-0.5)*2.0;
+  col *= clamp(1.0 - dot(vig*vig, vec2(0.30)), 0.0, 1.0);
+
+  // 톤맵
+  col = (col*(2.51*col+0.03))/(col*(2.43*col+0.59)+0.14);
+  col = pow(max(col,0.0), vec3(0.90));
+
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function compile(src, type) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = (() => {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(VS, gl.VERTEX_SHADER));
+  gl.attachShader(p, compile(FS, gl.FRAGMENT_SHADER));
+  gl.linkProgram(p);
+  return p;
+})();
+
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+
+let gravX=0,gravY=0,smoothGX=0,smoothGY=0,tiltAmt=0,smoothTA=0;
+let usingGyro=false;
+const t0 = performance.now();
+
+function frame() {
+  const time = (performance.now()-t0)*0.001;
+  const sp = 0.028;
+  smoothGX += (gravX   - smoothGX) * sp;
+  smoothGY += (gravY   - smoothGY) * sp;
+  smoothTA += (tiltAmt - smoothTA)  * sp;
+
+  gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(prog);
+
+  const aPos = gl.getAttribLocation(prog,'aPos');
+  gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos,2,gl.FLOAT,false,0,0);
+
+  gl.uniform1f(gl.getUniformLocation(prog,'uTime'),   time);
+  gl.uniform2f(gl.getUniformLocation(prog,'uRes'),    canvas.width, canvas.height);
+  gl.uniform2f(gl.getUniformLocation(prog,'uGravity'),smoothGX, smoothGY);
+  gl.uniform1f(gl.getUniformLocation(prog,'uTiltAmt'),smoothTA);
+
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  requestAnimationFrame(frame);
+}
+frame();
+
+const permBtn=document.getElementById('perm-btn');
+const hint=document.getElementById('hint');
+
+function startGyro(){
+  usingGyro=true; permBtn.classList.add('hidden'); hint.style.display='none';
+  window.addEventListener('deviceorientation',(e)=>{
+    const gx=Math.max(-1,Math.min(1,(e.gamma||0)/42));
+    const gy=Math.max(-1,Math.min(1,((e.beta||90)-90)/42));
+    gravX=gx; gravY=-gy; tiltAmt=Math.min(1,Math.sqrt(gx*gx+gy*gy)*1.4);
+  });
+}
+permBtn.addEventListener('click',()=>{
+  if(typeof DeviceOrientationEvent?.requestPermission==='function'){
+    DeviceOrientationEvent.requestPermission().then(s=>{if(s==='granted')startGyro();}).catch(console.error);
+  }else startGyro();
+});
+if(typeof DeviceOrientationEvent!=='undefined'){
+  if(typeof DeviceOrientationEvent.requestPermission!=='function'){
+    window.addEventListener('deviceorientation',function f(e){if(e.gamma!==null)startGyro();},{once:true});
+    setTimeout(()=>{if(!usingGyro)permBtn.classList.remove('hidden');},800);
+  }else setTimeout(()=>permBtn.classList.remove('hidden'),400);
+}
+
+canvas.addEventListener('mousemove',(e)=>{
+  if(usingGyro)return;
+  gravX=((e.clientX/window.innerWidth)-0.5)*2;
+  gravY=((e.clientY/window.innerHeight)-0.5)*-2;
+  tiltAmt=Math.min(1,Math.sqrt(gravX*gravX+gravY*gravY)*1.4);
+});
+canvas.addEventListener('mouseleave',()=>{if(!usingGyro){gravX=0;gravY=0;tiltAmt=0;}});
+canvas.addEventListener('touchmove',(e)=>{
+  if(usingGyro)return;
+  gravX=((e.touches[0].clientX/window.innerWidth)-0.5)*2;
+  gravY=((e.touches[0].clientY/window.innerHeight)-0.5)*-2;
+  tiltAmt=Math.min(1,Math.sqrt(gravX*gravX+gravY*gravY)*1.4);
+},{passive:true});
+canvas.addEventListener('touchend',()=>{if(!usingGyro){gravX=0;gravY=0;tiltAmt=0;}});
+</script>
+</body>
+</html>
